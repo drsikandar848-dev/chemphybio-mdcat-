@@ -1,16 +1,16 @@
-/* CHEMPHYBIO — Control Hub: bulk MCQ upload, chapters, student activity, sub-admins */
+/* CHEMPHYBIO — Control Hub: bulk MCQ upload, units, student activity, countdown, sub-admins */
 import { auth, db } from "./firebase-config.js";
 import {
   collection, doc, getDoc, getDocs, setDoc, deleteDoc,
   query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
-import { CLASSES, SUBJECTS, chapterId } from "./syllabus.js";
+import { SUBJECTS, unitId } from "./syllabus.js";
 import {
-  $, esc, fmtTime, state, onRole,
-  loadChapterIndex, getChapters, clearChapterCache
+  $, esc, fmtTime, norm, state, onRole,
+  loadChapterIndex, getUnits, clearChapterCache, loadCountdown, setCountdownCache
 } from "./cb-shared.js";
 
-const MAX_PER_CHAPTER = 500;
+const MAX_PER_UNIT = 500;
 const up = { valid: [] };
 let studentRows = [];
 let studentsLoaded = false;
@@ -23,12 +23,11 @@ function allowed(need) {
   return false;
 }
 
+const subOptions = SUBJECTS.map((s) => `<option value="${s.key}">${s.key}</option>`).join("");
+
 /* =====================================================
    BUILD PANEL
 ===================================================== */
-const clsOptions = CLASSES.map((c) => `<option value="${c}">Class ${c}</option>`).join("");
-const subOptions = SUBJECTS.map((s) => `<option value="${s}">${s}</option>`).join("");
-
 function buildTools() {
   if ($("cbTools")) return;
   const host = $("admin");
@@ -40,30 +39,25 @@ function buildTools() {
   box.hidden = true;
   box.innerHTML = `
     <div class="cb-tools-head">
-      <div>
-        <span class="section-kicker">CONTROL HUB</span>
-        <h3>Admin Tools</h3>
-      </div>
+      <div><span class="section-kicker">CONTROL HUB</span><h3>Admin Tools</h3></div>
       <span class="cb-role-chip" id="cbRoleChip"></span>
     </div>
     <div class="admin-tabs" id="cbToolTabs"></div>
 
     <div class="cb-tool-panel" id="cbPanel-upload" hidden>
-      <h3>Bulk MCQ Upload (Chapter-wise)</h3>
+      <h3>Bulk MCQ Upload (Unit-wise)</h3>
       <div class="admin-form-grid">
-        <div><label for="cbUpCls">Class</label><select id="cbUpCls">${clsOptions}</select></div>
         <div><label for="cbUpSub">Subject</label><select id="cbUpSub">${subOptions}</select></div>
+        <div><label for="cbUpUnit">Unit</label><select id="cbUpUnit"></select></div>
       </div>
-      <label for="cbUpChapter">Chapter</label>
-      <select id="cbUpChapter"></select>
       <label for="cbUpMode">Agar MCQs pehle se hon</label>
       <select id="cbUpMode">
         <option value="add">Naye MCQs add karein (duplicate skip)</option>
-        <option value="replace">Chapter ke saare MCQs replace karein</option>
+        <option value="replace">Unit ke saare MCQs replace karein</option>
       </select>
       <label for="cbUpFile">Excel (.xlsx) ya CSV file</label>
       <input type="file" id="cbUpFile" accept=".xlsx,.csv">
-      <p class="cb-hint">Columns: question, optionA, optionB, optionC, optionD, correctAnswer (A/B/C/D), explanation (optional). Ek chapter mein maximum ${MAX_PER_CHAPTER} MCQs.</p>
+      <p class="cb-hint">Columns: question, optionA, optionB, optionC, optionD, correctAnswer (A/B/C/D), explanation (optional). Ek unit mein maximum ${MAX_PER_UNIT} MCQs.</p>
       <div class="admin-actions">
         <button type="button" class="btn btn-secondary" id="cbUpSample">Sample CSV</button>
         <button type="button" class="btn" id="cbUpPreview">Preview</button>
@@ -74,19 +68,17 @@ function buildTools() {
     </div>
 
     <div class="cb-tool-panel" id="cbPanel-chapters" hidden>
-      <h3>Chapters Overview</h3>
-      <div class="admin-form-grid">
-        <div><label for="cbChCls">Class</label><select id="cbChCls">${clsOptions}</select></div>
-        <div><label for="cbChSub">Subject</label><select id="cbChSub">${subOptions}</select></div>
-      </div>
+      <h3>Units Overview</h3>
+      <label for="cbChSub">Subject</label>
+      <select id="cbChSub">${subOptions}</select>
       <div id="cbChList"></div>
       <div id="cbChEditor">
-        <h3>Chapter list edit karein</h3>
-        <p class="cb-hint">Har line mein ek chapter. MCQs upload karne ke baad chapter ka naam na badlein.</p>
+        <h3>Unit names edit karein</h3>
+        <p class="cb-hint">Har line mein ek unit (PMDC order). MCQs upload karne ke baad unit ki tarteeb na badlein, sirf naam theek karein ya aakhir mein naya unit jodein.</p>
         <textarea id="cbChEdit" rows="10"></textarea>
         <div class="admin-actions">
-          <button type="button" class="btn" id="cbChSave">Save chapter list</button>
-          <button type="button" class="btn btn-secondary" id="cbChReset">Default list par wapis</button>
+          <button type="button" class="btn" id="cbChSave">Save unit list</button>
+          <button type="button" class="btn btn-secondary" id="cbChReset">Official list par wapis</button>
         </div>
       </div>
       <p class="status-message" id="cbChMsg"></p>
@@ -101,6 +93,18 @@ function buildTools() {
       <input id="cbStSearch" type="search" placeholder="Name ya Gmail search karein">
       <div id="cbStSummary" class="cb-summary"></div>
       <div id="cbStList"><p>Refresh dabayein.</p></div>
+    </div>
+
+    <div class="cb-tool-panel" id="cbPanel-settings" hidden>
+      <h3>Exam Countdown Settings</h3>
+      <p class="cb-hint">PMDC jab MDCAT ki official date announce kare, yahan date set karke "official" tick kar dein.</p>
+      <label for="cbSetLabel">Label</label>
+      <input id="cbSetLabel" type="text" maxlength="40" placeholder="MDCAT 2027">
+      <label for="cbSetDate">Date &amp; time</label>
+      <input id="cbSetDate" type="datetime-local">
+      <label><input type="checkbox" id="cbSetOfficial"> PMDC ne ye date official announce kar di hai</label>
+      <button type="button" class="btn" id="cbSetSave">Save countdown</button>
+      <p class="status-message" id="cbSetMsg"></p>
     </div>
 
     <div class="cb-tool-panel" id="cbPanel-subadmins" hidden>
@@ -125,8 +129,9 @@ function buildTools() {
 
 const TABS = [
   { id: "upload", label: "Bulk Upload", ok: () => allowed("upload") },
-  { id: "chapters", label: "Chapters", ok: () => allowed("upload") },
+  { id: "chapters", label: "Units", ok: () => allowed("upload") },
   { id: "students", label: "Student Activity", ok: () => allowed("students") },
+  { id: "settings", label: "Countdown", ok: () => state.isOwner },
   { id: "subadmins", label: "Sub-Admins", ok: () => state.isOwner }
 ];
 
@@ -168,9 +173,10 @@ function openTab(id) {
   document.querySelectorAll("#cbToolTabs .admin-tab").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === id));
 
-  if (id === "upload") fillChapterSelect();
-  if (id === "chapters") renderChapterOverview();
+  if (id === "upload") fillUnitSelect();
+  if (id === "chapters") renderUnitOverview();
   if (id === "students" && !studentsLoaded) loadStudentsList();
+  if (id === "settings") loadSettings();
   if (id === "subadmins") loadSubAdmins();
 }
 
@@ -181,12 +187,13 @@ function onToolsClick(e) {
   else if (b.id === "cbUpSample") downloadSample();
   else if (b.id === "cbUpPreview") doPreview();
   else if (b.id === "cbUpImport") doImport();
-  else if (b.id === "cbChSave") saveSyllabus(false);
-  else if (b.id === "cbChReset") saveSyllabus(true);
-  else if (b.dataset.clear) clearChapter(b.dataset.clear);
+  else if (b.id === "cbChSave") saveUnits(false);
+  else if (b.id === "cbChReset") saveUnits(true);
+  else if (b.dataset.clear) clearUnit(Number(b.dataset.clear));
   else if (b.id === "cbStRefresh") loadStudentsList();
   else if (b.id === "cbStExport") exportCSV();
   else if (b.dataset.detail) toggleDetail(b.dataset.detail);
+  else if (b.id === "cbSetSave") saveSettings();
   else if (b.id === "cbSaAdd") addSubAdmin();
   else if (b.dataset.saToggle) toggleSubAdmin(b.dataset.saToggle, b.dataset.active === "true");
   else if (b.dataset.saRemove) removeSubAdmin(b.dataset.saRemove);
@@ -194,8 +201,8 @@ function onToolsClick(e) {
 
 function onToolsChange(e) {
   const id = e.target.id;
-  if (id === "cbUpCls" || id === "cbUpSub") fillChapterSelect();
-  if (id === "cbChCls" || id === "cbChSub") renderChapterOverview();
+  if (id === "cbUpSub") fillUnitSelect();
+  if (id === "cbChSub") renderUnitOverview();
   if (id === "cbUpFile") {
     up.valid = [];
     $("cbUpImport").disabled = true;
@@ -207,13 +214,14 @@ function onToolsChange(e) {
 /* =====================================================
    BULK UPLOAD
 ===================================================== */
-async function fillChapterSelect() {
+async function fillUnitSelect() {
   const idx = await loadChapterIndex(true);
-  const names = getChapters(idx, $("cbUpCls").value, $("cbUpSub").value);
-  $("cbUpChapter").innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  const sub = $("cbUpSub").value;
+  $("cbUpUnit").innerHTML = getUnits(idx, sub)
+    .map((n, i) => `<option value="${i + 1}">Unit ${String(i + 1).padStart(2, "0")} · ${esc(n)}</option>`)
+    .join("");
 }
 
-const norm = (t) => String(t || "").toLowerCase().replace(/\s+/g, " ").trim();
 const headerKey = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 function parseCSV(text) {
@@ -338,19 +346,22 @@ async function doPreview() {
 async function doImport() {
   if (!allowed("upload") || !auth.currentUser) return;
   const msg = $("cbUpMsg");
-  const cls = $("cbUpCls").value, sub = $("cbUpSub").value, chapter = $("cbUpChapter").value;
+  const sub = $("cbUpSub").value;
+  const no = Number($("cbUpUnit").value);
   const mode = $("cbUpMode").value;
 
-  if (!chapter) { msg.textContent = "Chapter select karein."; return; }
+  if (!no) { msg.textContent = "Unit select karein."; return; }
   if (!up.valid.length) { msg.textContent = "Pehle Preview karein."; return; }
   if (mode === "replace" &&
-      !confirm("Is chapter ke purane MCQs delete ho kar naye import honge. Continue?")) return;
+      !confirm("Is unit ke purane MCQs delete ho kar naye import honge. Continue?")) return;
 
   $("cbUpImport").disabled = true;
   msg.textContent = "Import ho raha hai...";
 
   try {
-    const id = chapterId(cls, sub, chapter);
+    const idx = await loadChapterIndex();
+    const unitName = getUnits(idx, sub)[no - 1] || ("Unit " + no);
+    const id = unitId(sub, no);
     const ref = doc(db, "chapterBank", id);
 
     let existing = [];
@@ -371,18 +382,17 @@ async function doImport() {
       added++;
     });
 
-    if (merged.length > MAX_PER_CHAPTER) {
-      throw new Error(`Is chapter mein ${MAX_PER_CHAPTER} se zyada MCQs nahi ho sakte (ab ${merged.length} banenge).`);
+    if (merged.length > MAX_PER_UNIT) {
+      throw new Error(`Is unit mein ${MAX_PER_UNIT} se zyada MCQs nahi ho sakte (ab ${merged.length} banenge).`);
     }
     if (new Blob([JSON.stringify(merged)]).size > 900000) {
-      throw new Error("Chapter data bohat bara hai. Kuch MCQs kam karein.");
+      throw new Error("Unit data bohat bara hai. Kuch MCQs kam karein.");
     }
 
-    const email = auth.currentUser.email || "";
     await setDoc(ref, {
-      classLevel: cls, subject: sub, chapter,
+      subject: sub, unitNo: no, unit: unitName,
       count: merged.length, questions: merged,
-      updatedAt: serverTimestamp(), updatedBy: email
+      updatedAt: serverTimestamp(), updatedBy: auth.currentUser.email || ""
     });
 
     await setDoc(doc(db, "chapterIndex", "main"), {
@@ -415,58 +425,55 @@ function downloadSample() {
 }
 
 /* =====================================================
-   CHAPTERS OVERVIEW + SYLLABUS EDITOR
+   UNITS OVERVIEW + EDITOR
 ===================================================== */
-async function renderChapterOverview() {
+async function renderUnitOverview() {
   const idx = await loadChapterIndex(true);
-  const cls = $("cbChCls").value, sub = $("cbChSub").value;
-  const names = getChapters(idx, cls, sub);
+  const sub = $("cbChSub").value;
+  const names = getUnits(idx, sub);
 
   $("cbChList").innerHTML = names.map((n, i) => {
-    const id = chapterId(cls, sub, n);
-    const c = Number(idx.counts[id] || 0);
+    const c = Number(idx.counts[unitId(sub, i + 1)] || 0);
     return `<div class="cb-row">
       <span>${String(i + 1).padStart(2, "0")} &middot; ${esc(n)}</span>
       <b>${c} MCQs</b>
-      ${state.isOwner && c ? `<button type="button" class="btn btn-danger" data-clear="${esc(n)}">Clear</button>` : ""}
+      ${state.isOwner && c ? `<button type="button" class="btn btn-danger" data-clear="${i + 1}">Clear</button>` : ""}
     </div>`;
   }).join("");
 
   $("cbChEdit").value = names.join("\n");
 }
 
-async function saveSyllabus(reset) {
+async function saveUnits(reset) {
   if (!state.isOwner) return;
-  const cls = $("cbChCls").value, sub = $("cbChSub").value;
-  const lines = reset ? [] : [...new Set(
-    $("cbChEdit").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 80))
-  )];
+  const sub = $("cbChSub").value;
+  const lines = reset ? [] : $("cbChEdit").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.slice(0, 80));
 
   try {
     await setDoc(doc(db, "chapterIndex", "main"), {
-      syllabus: { [`${cls}_${sub}`]: lines },
+      syllabus: { [sub]: lines },
       updatedAt: serverTimestamp()
     }, { merge: true });
-    $("cbChMsg").textContent = reset ? "Default list wapis aa gayi." : "Chapter list save ho gayi.";
-    renderChapterOverview();
+    $("cbChMsg").textContent = reset ? "Official list wapis aa gayi." : "Unit list save ho gayi.";
+    renderUnitOverview();
   } catch (e) {
     $("cbChMsg").textContent = e.message || "Save nahi hua.";
   }
 }
 
-async function clearChapter(name) {
+async function clearUnit(no) {
   if (!state.isOwner) return;
-  const cls = $("cbChCls").value, sub = $("cbChSub").value;
-  if (!confirm(`"${name}" ke saare MCQs delete karne hain?`)) return;
-  const id = chapterId(cls, sub, name);
+  const sub = $("cbChSub").value;
+  if (!confirm(`${sub} Unit ${no} ke saare MCQs delete karne hain?`)) return;
+  const id = unitId(sub, no);
   try {
     await deleteDoc(doc(db, "chapterBank", id));
     await setDoc(doc(db, "chapterIndex", "main"), {
       counts: { [id]: 0 }, stamps: { [id]: Date.now() }
     }, { merge: true });
     clearChapterCache(id);
-    $("cbChMsg").textContent = "Chapter MCQs delete ho gaye.";
-    renderChapterOverview();
+    $("cbChMsg").textContent = "Unit MCQs delete ho gaye.";
+    renderUnitOverview();
   } catch (e) {
     $("cbChMsg").textContent = e.message || "Delete nahi hua.";
   }
@@ -483,8 +490,7 @@ async function loadStudentsList() {
   try {
     const snap = await getDocs(collection(db, "studentProgress"));
     studentRows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    studentRows.sort((a, b) =>
-      ms(b.lastActivity || b.lastLogin) - ms(a.lastActivity || a.lastLogin));
+    studentRows.sort((a, b) => ms(b.lastActivity || b.lastLogin) - ms(a.lastActivity || a.lastLogin));
     studentsLoaded = true;
     renderStudents();
   } catch (e) {
@@ -512,6 +518,7 @@ function renderStudents() {
         <span>Logins ${Number(r.loginCount || 0)}</span>
         <span>Tests ${Number(r.totalTests || 0)}</span>
         <span>Accuracy ${acc}%</span>
+        <span>Syllabus ${Number(r.syllabusPct || 0)}%</span>
         <span>Focus ${Number(r.focusMinutes || 0)} min</span>
       </div>
       <small>Last login: ${fmtTime(r.lastLogin || r.lastLoginAt)} &middot; Last: ${esc(r.lastActivityType || "—")} ${esc(r.lastActivityDetail || "")}</small>
@@ -554,18 +561,50 @@ async function toggleDetail(id) {
 }
 
 function exportCSV() {
-  const head = ["name", "email", "logins", "tests", "mcqs", "correct", "focusMinutes", "lastLogin", "lastActivity"];
+  const head = ["name", "email", "logins", "tests", "mcqs", "correct", "syllabusPct", "focusMinutes", "lastLogin", "lastActivity"];
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const lines = [head.join(",")].concat(studentRows.map((r) => [
     r.name, r.email, r.loginCount || 0, r.totalTests || 0, r.totalAttempted || 0,
-    r.totalCorrect || 0, r.focusMinutes || 0, fmtTime(r.lastLogin || r.lastLoginAt),
-    fmtTime(r.lastActivity)
+    r.totalCorrect || 0, r.syllabusPct || 0, r.focusMinutes || 0,
+    fmtTime(r.lastLogin || r.lastLoginAt), fmtTime(r.lastActivity)
   ].map(q).join(",")));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv" }));
   a.download = "chemphybio-students.csv";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* =====================================================
+   COUNTDOWN SETTINGS (owner)
+===================================================== */
+function toLocalInput(ts) {
+  const off = new Date(ts).getTimezoneOffset() * 60000;
+  return new Date(ts - off).toISOString().slice(0, 16);
+}
+
+async function loadSettings() {
+  const cd = await loadCountdown();
+  $("cbSetLabel").value = cd.label;
+  $("cbSetDate").value = toLocalInput(cd.ts);
+  $("cbSetOfficial").checked = cd.official;
+}
+
+async function saveSettings() {
+  if (!state.isOwner) return;
+  const label = $("cbSetLabel").value.trim() || "MDCAT";
+  const ts = new Date($("cbSetDate").value).getTime();
+  if (!Number.isFinite(ts)) { $("cbSetMsg").textContent = "Sahi date aur time chunein."; return; }
+  const official = $("cbSetOfficial").checked;
+  try {
+    await setDoc(doc(db, "siteContent", "countdown"), {
+      label, ts, official, updatedAt: serverTimestamp()
+    });
+    setCountdownCache({ label, ts, official });
+    $("cbSetMsg").textContent = "Countdown save ho gaya. Page refresh karke dekhein.";
+  } catch (e) {
+    $("cbSetMsg").textContent = e.message || "Save nahi hua.";
+  }
 }
 
 /* =====================================================
