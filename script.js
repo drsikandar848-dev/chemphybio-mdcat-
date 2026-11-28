@@ -3217,6 +3217,7 @@ async function initializeApplication() {
 }
 
 initializeApplication();
+window.cbRefreshStudent = () => { if (currentUser) refreshStudentDashboard(currentUser.uid); };
 
 /* =========================================================
    END OF COMPLETE SCRIPT.JS
